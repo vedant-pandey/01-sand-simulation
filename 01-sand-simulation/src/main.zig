@@ -4,43 +4,73 @@ const rl = @import("raylib");
 const Vec2 = rl.Vector2;
 const Vec3 = rl.Vector3;
 
-fn resizeBuffer(buffer: *std.ArrayList(Cell), allocator: std.mem.Allocator, rows: i32, cols: i32) !void {
-    std.debug.print("Resizing buffer\n", .{});
-    for (buffer.items) |*row| {
-        row.deinit(allocator);
-    }
-    buffer.clearRetainingCapacity();
-    try buffer.resize(allocator, @intCast(rows));
-    for (buffer.items) |*row| {
-        row.* = try std.ArrayList(Cell).initCapacity(allocator, @intCast(cols));
-        for (0..row.capacity) |_| {
-            try row.append(allocator, .{});
-        }
-    }
-    std.debug.print("Buffer resized\n", .{});
+fn resizeBuffer(blueBuffer: *std.ArrayList(Cell), redBuffer: *std.ArrayList(Cell), allocator: std.mem.Allocator, rows: isize, cols: isize) !void {
+    std.debug.print("Resizing buffer from {} to {}\n", .{ blueBuffer.items.len, rows * cols });
+    blueBuffer.clearRetainingCapacity();
+    try blueBuffer.resize(allocator, @intCast(rows * cols));
+    @memset(blueBuffer.items, .{});
+
+    redBuffer.clearRetainingCapacity();
+    try redBuffer.resize(allocator, @intCast(rows * cols));
+    @memset(redBuffer.items, .{});
+
+    std.debug.print("Buffer resized {}\n", .{blueBuffer.items.len});
 }
 
 const Attributes = struct {
-    type: CellType,
-    dir: Directions,
-    color: rl.Color,
+    type: CellType = .empty,
+    dir: Directions = .{},
+    color: rl.Color = .white,
 };
 
-inline fn getInd(row: isize, col:isize, cols:isize) usize {
+inline fn getInd(row: isize, col: isize, cols: isize) usize {
     return @intCast(row * cols + col);
 }
 
-inline fn isValid(buffer: *const std.ArrayList(Cell), row: isize, col: isize, rows: i32, cols: i32) bool {
-    return row >= 0 and col >= 0 and row < rows and col < cols and buffer.items[getInd(row, col, cols)].type == .empty;
+inline fn isValid(buffer: *const std.ArrayList(Cell), row: isize, col: isize, rows: isize, cols: isize) bool {
+    return row >= 0 and col >= 0 and row < rows and col < cols and buffer.items[getInd(row, col, cols)].attributes.type == .empty;
 }
 
-inline fn validateAndSet(buffer: *std.ArrayList(Cell), row: isize, col: isize, rows: i32, cols: i32, mType: CellType) bool {
+inline fn tryMove(buffer: *std.ArrayList(Cell), row: isize, col: isize, rows: i32, cols: i32, mType: CellType) bool {
     if (!isValid(buffer, row, col, rows, cols)) {
         return false;
     }
 
-    buffer.items[@intCast(row * rows + col)].type = mType;
+    buffer.items[getInd(row, col, cols)].type = mType;
     return true;
+}
+
+inline fn moveCell(blueBuffer: *const std.ArrayList(Cell), redBuffer: *const std.ArrayList(Cell), row: isize, col: isize, rows: isize, cols: isize, attrib: Attributes) void {
+    var moved = false;
+
+    if (attrib.dir.up and isValid(blueBuffer, row - 1, col, rows, cols)) {
+        redBuffer.items[getInd(row - 1, col, cols)].updateAttrib(attrib.type);
+        moved = true;
+    } else if (attrib.dir.up_left and isValid(blueBuffer, row - 1, col - 1, rows, cols)) {
+        redBuffer.items[getInd(row - 1, col - 1, cols)].updateAttrib(attrib.type);
+        moved = true;
+    } else if (attrib.dir.up_right and isValid(blueBuffer, row - 1, col + 1, rows, cols)) {
+        redBuffer.items[getInd(row - 1, col + 1, cols)].updateAttrib(attrib.type);
+        moved = true;
+    } else if (attrib.dir.down and isValid(blueBuffer, row + 1, col, rows, cols)) {
+        redBuffer.items[getInd(row + 1, col, cols)].updateAttrib(attrib.type);
+        moved = true;
+    } else if (attrib.dir.down_left and isValid(blueBuffer, row + 1, col - 1, rows, cols)) {
+        redBuffer.items[getInd(row + 1, col - 1, cols)].updateAttrib(attrib.type);
+        moved = true;
+    } else if (attrib.dir.down_right and isValid(blueBuffer, row + 1, col + 1, rows, cols)) {
+        redBuffer.items[getInd(row + 1, col + 1, cols)].updateAttrib(attrib.type);
+        moved = true;
+    } else if (attrib.dir.left and isValid(blueBuffer, row, col - 1, rows, cols)) {
+        redBuffer.items[getInd(row, col - 1, cols)].updateAttrib(attrib.type);
+        moved = true;
+    } else if (attrib.dir.right and isValid(blueBuffer, row, col + 1, rows, cols)) {
+        redBuffer.items[getInd(row, col + 1, cols)].updateAttrib(attrib.type);
+        moved = true;
+    }
+    if (moved) {
+        redBuffer.items[getInd(row, col, cols)].updateAttrib(.empty);
+    }
 }
 
 const CellType = enum(u8) {
@@ -86,7 +116,31 @@ const Directions = packed struct(u8) {
 
 const Cell = struct {
     updateFrame: usize = 0,
-    type: CellType = .empty,
+    attributes: Attributes = .{},
+
+    pub fn updateAttrib(self: *@This(), cellType: CellType) void {
+        self.attributes = switch (cellType) {
+            .empty => .{
+                .type = .empty,
+                .dir = .{},
+                .color = rl.Color.white,
+            },
+            .sand => .{
+                .type = .sand,
+                .dir = .{ .down = true, .down_left = true, .down_right = true },
+                .color = rl.Color.brown,
+            },
+            .smoke => .{
+                .type = .smoke,
+                .dir = .{
+                    .up = true,
+                    .up_left = true,
+                    .up_right = true,
+                },
+                .color = rl.Color.dark_gray,
+            },
+        };
+    }
 };
 
 pub fn main() anyerror!void {
@@ -94,10 +148,10 @@ pub fn main() anyerror!void {
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    const screenWidth: i32 = 1511;
-    const screenHeight: i32 = 1283;
+    var screenWidth: i32 = 1511;
+    var screenHeight: i32 = 1283;
 
-    // rl.setConfigFlags(.{ .window_resizable = true });
+    rl.setConfigFlags(.{ .window_resizable = true });
     rl.initWindow(screenWidth, screenHeight, "raylib-zig [core] example - basic window");
     defer rl.closeWindow();
 
@@ -113,19 +167,20 @@ pub fn main() anyerror!void {
     const cellStepX = gridWidth + gridSpacingX;
     const cellStepY = gridHeight + gridSpacingY;
 
-    var curMon: i32 = 0;
-    const rows: isize = @divTrunc(screenHeight, cellStepY);
-    const cols: isize = @divTrunc(screenWidth, cellStepX);
+    // var curMon: i32 = 0;
+    var rows: isize = @divTrunc(screenHeight, cellStepY);
+    var cols: isize = @divTrunc(screenWidth, cellStepX);
     var blueBuffer = try std.ArrayList(Cell).initCapacity(allocator, @intCast(rows * cols));
-    for (0..(rows * cols)) |_| {
+    for (0..@intCast(rows * cols)) |_| {
         try blueBuffer.append(allocator, .{});
     }
     defer blueBuffer.deinit(allocator);
     var redBuffer = try blueBuffer.clone(allocator);
+    defer redBuffer.deinit(allocator);
 
     std.debug.print("{} {} {} \n", .{ rows, cols, @sizeOf(Cell) });
 
-    // try resizeBuffer(&buffer, allocator, rows, cols);
+    try resizeBuffer(&blueBuffer, &redBuffer, allocator, rows, cols);
 
     var timeAccumulator: f32 = 0.0;
     const updateRate: f32 = 1.0 / 60.0;
@@ -134,24 +189,28 @@ pub fn main() anyerror!void {
         rl.beginDrawing();
         defer rl.endDrawing();
         rl.clearBackground(.light_gray);
+        rl.drawFPS(10, 10);
 
-        if (rl.getCurrentMonitor() != curMon) {
-            curMon = rl.getCurrentMonitor();
-        }
-
-        // if (rl.isWindowResized()) {
-        //     screenHeight = rl.getScreenHeight();
-        //     screenWidth = rl.getScreenWidth();
-        //     rows = @divTrunc(screenHeight, cellStepY);
-        //     cols = @divTrunc(screenWidth, cellStepX);
-        //
-        //     try resizeBuffer(&buffer, allocator, rows, cols);
+        // if (rl.getCurrentMonitor() != curMon) {
+        //     curMon = rl.getCurrentMonitor();
         // }
 
-        const mouseVec = rl.getMousePosition();
+        if (rl.isWindowResized()) {
+            screenHeight = rl.getScreenHeight();
+            screenWidth = rl.getScreenWidth();
+            rows = @divTrunc(screenHeight, cellStepY);
+            cols = @divTrunc(screenWidth, cellStepX);
 
-        for (0..@intCast(rows)) |row| {
-            for (0..@intCast(cols)) |col| {
+            try resizeBuffer(&blueBuffer, &redBuffer, allocator, rows, cols);
+        }
+
+        const mouseVec = rl.getMousePosition();
+        std.debug.print("{} {}\n", .{mouseVec.x, mouseVec.y});
+
+        var row: isize = 0;
+        while (row < rows) : (row += 1) {
+            var col: isize = 0;
+            while (col < cols) : (col += 1) {
                 const rect = rl.Rectangle{
                     .x = @as(f32, @floatFromInt(col * cellStepX)),
                     .y = @as(f32, @floatFromInt(row * cellStepY)),
@@ -160,32 +219,37 @@ pub fn main() anyerror!void {
                 };
 
                 if (rl.isMouseButtonDown(.left) and rl.checkCollisionPointRec(mouseVec, rect)) {
-                    blueBuffer.items[row * rows + col] = .{
-                        .type = .sand,
+                    blueBuffer.items[getInd(row, col, cols)] = .{
                         .updateFrame = 0,
+                        .attributes = CellType.getAttributes(.sand),
                     };
                 }
                 if (rl.isMouseButtonDown(.right) and rl.checkCollisionPointRec(mouseVec, rect)) {
-                    blueBuffer.items[row * rows + col] = .{
-                        .type = .smoke,
+                    blueBuffer.items[getInd(row, col, cols)] = .{
                         .updateFrame = 0,
+                        .attributes = CellType.getAttributes(.smoke),
                     };
                 }
 
-                const color: rl.Color = blueBuffer.items[row * rows + col].type.getAttributes().color;
+                const ind = getInd(row, col, cols);
+                const color: rl.Color = blueBuffer.items[ind].attributes.color;
                 rl.drawRectangleRec(rect, color);
+                // const mType = blueBuffer.items[getInd(row, col, cols)].type;
+                // if (row == 0 and col == 0 and mType == .smoke) {
+                //     redBuffer.items[getInd(row, col, cols)];
+                // }
             }
         }
 
         timeAccumulator += rl.getFrameTime();
 
         if (timeAccumulator > updateRate) {
-            var row: isize = 0;
+            @memcpy(redBuffer.items, blueBuffer.items);
+            row = 0;
             while (row < rows) : (row += 1) {
                 var col: isize = 0;
                 while (col < cols) : (col += 1) {
-                    const mType = blueBuffer.items[@intCast(row * rows + col)].type;
-                    const attrib = mType.getAttributes();
+                    const attrib = blueBuffer.items[getInd(row, col, cols)].attributes;
                     // up
                     // up left
                     // up right
@@ -194,32 +258,38 @@ pub fn main() anyerror!void {
                     // down right
                     // left
                     // right
+                    // var moved = false;
+                    //
+                    // if (attrib.dir.up and isValid(&blueBuffer, row - 1, col, rows, cols)) {
+                    //     redBuffer.items[getInd(row - 1, col, cols)].updateAttrib(mType);
+                    //     moved = true;
+                    // } else if (attrib.dir.up_left and isValid(&blueBuffer, row - 1, col - 1, rows, cols)) {
+                    //     redBuffer.items[getInd(row - 1, col - 1, cols)].updateAttrib(mType);
+                    //     moved = true;
+                    // } else if (attrib.dir.up_right and isValid(&blueBuffer, row - 1, col + 1, rows, cols)) {
+                    //     redBuffer.items[getInd(row - 1, col + 1, cols)].updateAttrib(mType);
+                    //     moved = true;
+                    // } else if (attrib.dir.down and isValid(&blueBuffer, row + 1, col, rows, cols)) {
+                    //     redBuffer.items[getInd(row + 1, col, cols)].updateAttrib(mType);
+                    //     moved = true;
+                    // } else if (attrib.dir.down_left and isValid(&blueBuffer, row + 1, col - 1, rows, cols)) {
+                    //     redBuffer.items[getInd(row + 1, col - 1, cols)].updateAttrib(mType);
+                    //     moved = true;
+                    // } else if (attrib.dir.down_right and isValid(&blueBuffer, row + 1, col + 1, rows, cols)) {
+                    //     redBuffer.items[getInd(row + 1, col + 1, cols)].updateAttrib(mType);
+                    //     moved = true;
+                    // } else if (attrib.dir.left and isValid(&blueBuffer, row, col - 1, rows, cols)) {
+                    //     redBuffer.items[getInd(row, col - 1, cols)].updateAttrib(mType);
+                    //     moved = true;
+                    // } else if (attrib.dir.right and isValid(&blueBuffer, row, col + 1, rows, cols)) {
+                    //     redBuffer.items[getInd(row, col + 1, cols)].updateAttrib(mType);
+                    //     moved = true;
+                    // }
+                    // if (moved) {
+                    //     redBuffer.items[getInd(row, col, cols)].updateAttrib(.empty);
+                    // }
 
-                    if (attrib.dir.up and validateAndSet(&blueBuffer, row - 1, col, rows, cols, mType)) {
-                        // redBuffer.items[@intCast((row - 1) * rows + col)].type = mType;
-                        redBuffer.items[@intCast(row * rows + col)].type = .empty;
-                    } else if (attrib.dir.up_left and validateAndSet(&blueBuffer, row - 1, col - 1, rows, cols, mType)) {
-                        redBuffer.items[@intCast((row) * rows + col)].type = .empty;
-                        // redBuffer.items[@intCast((row - 1) * rows + col - 1)].type = mType;
-                    } else if (attrib.dir.up_right and validateAndSet(&blueBuffer, row - 1, col + 1, rows, cols, mType)) {
-                        redBuffer.items[@intCast((row) * rows + col)].type = .empty;
-                        // redBuffer.items[@intCast((row - 1) * rows + col + 1)].type = mType;
-                    } else if (attrib.dir.down and validateAndSet(&blueBuffer, row + 1, col, rows, cols, mType)) {
-                        redBuffer.items[@intCast((row) * rows + col)].type = .empty;
-                        // redBuffer.items[@intCast((row + 1) * rows + col)].type = mType;
-                    } else if (attrib.dir.down_left and validateAndSet(&blueBuffer, row + 1, col - 1, rows, cols, mType)) {
-                        redBuffer.items[@intCast((row) * rows + col)].type = .empty;
-                        // redBuffer.items[@intCast((row + 1) * rows + col - 1)].type = mType;
-                    } else if (attrib.dir.down_right and validateAndSet(&blueBuffer, row + 1, col + 1, rows, cols, mType)) {
-                        redBuffer.items[@intCast((row) * rows + col)].type = .empty;
-                        // redBuffer.items[@intCast((row + 1) * rows + col + 1)].type = mType;
-                    } else if (attrib.dir.left and validateAndSet(&blueBuffer, row, col - 1, rows, cols, mType)) {
-                        redBuffer.items[@intCast((row) * rows + col)].type = .empty;
-                        // redBuffer.items[@intCast((row) * rows + col + 1)].type = mType;
-                    } else if (attrib.dir.right and validateAndSet(&blueBuffer, row, col + 1, rows, cols, mType)) {
-                        redBuffer.items[@intCast((row) * rows + col)].type = .empty;
-                        // redBuffer.items[@intCast((row) * rows + col - 1)].type = mType;
-                    }
+                    moveCell(&blueBuffer, &redBuffer, row, col, rows, cols, attrib);
                 }
             }
             timeAccumulator -= updateRate;
