@@ -155,6 +155,20 @@ inline fn moveCell(drawBuffer: *const std.ArrayList(Element), shadowBuffer: *std
     if (!attrib.isInteractive()) return;
 
     rand.shuffle(Direction, &DirList);
+    nextCoor = Direction.bottom.nextV(cur);
+    nextAttrib = getAtV(shadowBuffer, nextCoor);
+    if (attrib.allowedDir & @intFromEnum(Direction.bottom) != 0 and isValidV(shadowBuffer, nextCoor) and attrib.canInteract(nextAttrib)) {
+        swap(shadowBuffer, cur, nextCoor);
+        return;
+    }
+
+    nextCoor = Direction.top.nextV(cur);
+    nextAttrib = getAtV(shadowBuffer, nextCoor);
+    if (attrib.allowedDir & @intFromEnum(Direction.top) != 0 and isValidV(shadowBuffer, nextCoor) and attrib.canInteract(nextAttrib)) {
+        swap(shadowBuffer, cur, nextCoor);
+        return;
+    }
+
     inline for (DirList) |aim| {
         nextCoor = aim.nextV(cur);
         if (isValidV(shadowBuffer, nextCoor)) {
@@ -162,7 +176,7 @@ inline fn moveCell(drawBuffer: *const std.ArrayList(Element), shadowBuffer: *std
 
             if ((attrib.allowedDir & @intFromEnum(aim)) != 0 and isValidV(shadowBuffer, nextCoor) and attrib.canInteract(nextAttrib)) {
                 swap(shadowBuffer, cur, nextCoor);
-                break;
+                return;
             }
         }
     }
@@ -170,10 +184,13 @@ inline fn moveCell(drawBuffer: *const std.ArrayList(Element), shadowBuffer: *std
 
 const CellType = enum(u8) {
     empty,
+    wall,
     sand,
     smoke,
-    wall,
     water,
+    // lava,
+    // acid,
+    // fire,
 };
 
 pub fn main() anyerror!void {
@@ -213,6 +230,7 @@ pub fn main() anyerror!void {
 
     var selectedType: CellType = .sand;
 
+
     while (!rl.windowShouldClose()) {
         rl.beginDrawing();
         defer rl.endDrawing();
@@ -239,6 +257,9 @@ pub fn main() anyerror!void {
             },
             .three => {
                 selectedType = .water;
+            },
+            .four => {
+                selectedType = .wall;
             },
             else => {},
         }
@@ -293,5 +314,6 @@ pub fn main() anyerror!void {
             timeAccumulator -= updateRate;
             @memcpy(drawBuffer.items, shadowBuffer.items);
         }
+
     }
 }
