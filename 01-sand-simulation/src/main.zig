@@ -17,7 +17,7 @@ var rows: isize = undefined;
 var cols: isize = undefined;
 const SEED = 1234;
 
-fn resizeBuffer(drawBuffer: *std.ArrayList(Cell), shadowBuffer: *std.ArrayList(Cell), allocator: std.mem.Allocator) !void {
+fn resizeBuffer(drawBuffer: *std.ArrayList(Element), shadowBuffer: *std.ArrayList(Element), allocator: std.mem.Allocator) !void {
     std.debug.print("Resizing buffer from {} to {}\n", .{ drawBuffer.items.len, rows * cols });
     drawBuffer.clearRetainingCapacity();
     try drawBuffer.resize(allocator, @intCast(rows * cols));
@@ -30,11 +30,60 @@ fn resizeBuffer(drawBuffer: *std.ArrayList(Cell), shadowBuffer: *std.ArrayList(C
     std.debug.print("Buffer resized {}\n", .{drawBuffer.items.len});
 }
 
-const Attributes = struct {
+const Element = struct {
     type: CellType = .empty,
-    dir: Directions = .{},
     allowedDir: u8 = 0,
     color: rl.Color = .white,
+
+    const Self = @This();
+
+    pub fn updateAttrib(self: *Self, cellType: CellType) void {
+        self.* = switch (cellType) {
+            .empty => .{},
+            .sand => .{
+                .allowedDir = @intFromEnum(Direction.bottom) | @intFromEnum(Direction.bottom_left) | @intFromEnum(Direction.bottom_right),
+                .color = rl.Color.brown,
+            },
+            .smoke => .{
+                .allowedDir = @intFromEnum(Direction.top) | @intFromEnum(Direction.top_left) | @intFromEnum(Direction.top_right) | @intFromEnum(Direction.left) | @intFromEnum(Direction.right),
+                .color = rl.Color.dark_gray,
+            },
+            .wall => .{
+                .color = rl.Color.black,
+            },
+            .water => .{
+                .allowedDir = @intFromEnum(Direction.bottom) | @intFromEnum(Direction.bottom_left) | @intFromEnum(Direction.bottom_right) | @intFromEnum(Direction.left) | @intFromEnum(Direction.right),
+                .color = rl.Color.blue,
+            },
+        };
+        self.type = cellType;
+    }
+
+    pub fn canInteract(self: *Self, other: *Self) bool {
+        return switch (self.type) {
+            .empty => false,
+            .sand => switch (other.type) {
+                .smoke, .water, .empty => true,
+                else => false,
+            },
+            .smoke => switch (other.type) {
+                .water, .empty => true,
+                else => false,
+            },
+            .wall => false,
+            .water => switch (other.type) {
+                .empty => true,
+                else => false,
+            },
+        };
+    }
+
+    pub fn isInteractive(self: *Self) bool {
+        return switch (self.type) {
+            .water, .sand, .smoke => true,
+            .empty, .wall => false,
+        };
+    }
 };
 
 const Direction = enum(u8) {
@@ -80,34 +129,41 @@ inline fn getIndV(coor: Vec2) usize {
     return @intFromFloat(coor.x * @as(f32, @floatFromInt(cols)) + coor.y);
 }
 
-inline fn isValid(drawBuffer: *const std.ArrayList(Cell), shadowBuffer: *const std.ArrayList(Cell), row: isize, col: isize) bool {
-    return row >= 0 and col >= 0 and row < rows and col < cols and drawBuffer.items[getInd(row, col)].attributes.type == .empty and shadowBuffer.items[getInd(row, col)].attributes.type == .empty;
+inline fn isValidV(shadowBuffer: *const std.ArrayList(Element), coor: Vec2) bool {
+    return coor.x >= 0 and coor.y >= 0 and getIndV(coor) < shadowBuffer.items.len and shadowBuffer.items[getIndV(coor)].type != .wall;
 }
 
-inline fn isValidV(drawBuffer: *const std.ArrayList(Cell), shadowBuffer: *const std.ArrayList(Cell), coor: Vec2) bool {
-    const ind = getIndV(coor);
-    return ind >= 0 and ind < drawBuffer.items.len and drawBuffer.items[getIndV(coor)].attributes.type != .wall and shadowBuffer.items[getIndV(coor)].attributes.type == .empty;
-}
-
-pub fn getAtV(self: *const std.ArrayList(Cell), coor: Vec2) *Cell {
+pub fn getAtV(self: *const std.ArrayList(Element), coor: Vec2) *Element {
     return &self.items[getIndV(coor)];
 }
-pub fn setAtV(self: *std.ArrayList(Cell), coor: Vec2, cell: Cell) void {
-    self.items[getIndV(coor)] = cell;
+pub fn setAtV(self: *std.ArrayList(Element), coor: Vec2, attributes: Element) void {
+    self.items[getIndV(coor)] = attributes;
 }
 
-inline fn moveCell(drawBuffer: *const std.ArrayList(Cell), shadowBuffer: *std.ArrayList(Cell), rand: std.Random, row: isize, col: isize) void {
+pub fn swap(self: *std.ArrayList(Element), f: Vec2, s: Vec2) void {
+    const temp = getAtV(self, f).*;
+    setAtV(self, f, getAtV(self, s).*);
+    setAtV(self, s, temp);
+}
+
+inline fn moveCell(drawBuffer: *const std.ArrayList(Element), shadowBuffer: *std.ArrayList(Element), rand: std.Random, row: isize, col: isize) void {
     const cur = Vec2{ .x = @floatFromInt(row), .y = @floatFromInt(col) };
     var nextCoor = Vec2{ .x = @floatFromInt(row), .y = @floatFromInt(col) };
-    const attrib = getAtV(drawBuffer, cur).attributes;
+    var nextAttrib: *Element = undefined;
+    const attrib = getAtV(drawBuffer, cur);
+
+    if (!attrib.isInteractive()) return;
 
     rand.shuffle(Direction, &DirList);
     inline for (DirList) |aim| {
         nextCoor = aim.nextV(cur);
-        if ((attrib.allowedDir & @intFromEnum(aim)) != 0 and isValidV(drawBuffer, shadowBuffer, nextCoor)) {
-            getAtV(shadowBuffer, nextCoor).attributes = attrib;
-            getAtV(shadowBuffer, cur).attributes = .{};
-            break;
+        if (isValidV(shadowBuffer, nextCoor)) {
+            nextAttrib = getAtV(shadowBuffer, nextCoor);
+
+            if ((attrib.allowedDir & @intFromEnum(aim)) != 0 and isValidV(shadowBuffer, nextCoor) and attrib.canInteract(nextAttrib)) {
+                swap(shadowBuffer, cur, nextCoor);
+                break;
+            }
         }
     }
 }
@@ -117,58 +173,7 @@ const CellType = enum(u8) {
     sand,
     smoke,
     wall,
-};
-
-const Directions = packed struct(u8) {
-    up: bool = false,
-    up_left: bool = false,
-    left: bool = false,
-    down_left: bool = false,
-    down: bool = false,
-    down_right: bool = false,
-    right: bool = false,
-    up_right: bool = false,
-};
-
-const Cell = struct {
-    attributes: Attributes = .{},
-
-    pub fn updateAttrib(self: *@This(), cellType: CellType) void {
-        self.attributes = switch (cellType) {
-            .empty => .{
-                .type = .empty,
-                .dir = .{},
-                .color = rl.Color.white,
-            },
-            .sand => .{
-                .type = .sand,
-                .dir = .{
-                    .down = true,
-                    .down_left = true,
-                    .down_right = true,
-                },
-                .allowedDir = @intFromEnum(Direction.bottom) | @intFromEnum(Direction.bottom_left) | @intFromEnum(Direction.bottom_right),
-                .color = rl.Color.brown,
-            },
-            .smoke => .{
-                .type = .smoke,
-                .dir = .{
-                    .up = true,
-                    .up_left = true,
-                    .up_right = true,
-                    .left = true,
-                    .right = true,
-                },
-                .allowedDir = @intFromEnum(Direction.top) | @intFromEnum(Direction.top_left) | @intFromEnum(Direction.top_right) | @intFromEnum(Direction.left) | @intFromEnum(Direction.right),
-                .color = rl.Color.dark_gray,
-            },
-            .wall => .{
-                .type = .wall,
-                .dir = .{},
-                .color = rl.Color.black,
-            },
-        };
-    }
+    water,
 };
 
 pub fn main() anyerror!void {
@@ -182,23 +187,18 @@ pub fn main() anyerror!void {
     rl.initWindow(screenWidth, screenHeight, "raylib-zig [core] example - basic window");
     defer rl.closeWindow();
 
-    const frameRate: i32 = 120;
+    const frameRate: i32 = 240;
 
     rl.setTargetFPS(frameRate);
     rl.setWindowPosition(-393, -1311);
     rl.setExitKey(.q);
-
-    // gridWidth = 10;
-    // gridHeight = 10;
-    // gridSpacingX = 1;
-    // gridSpacingY = 1;
 
     cellStepX = gridWidth + gridSpacingX;
     cellStepY = gridHeight + gridSpacingY;
 
     rows = @divTrunc(screenHeight, cellStepY);
     cols = @divTrunc(screenWidth, cellStepX);
-    var drawBuffer = try std.ArrayList(Cell).initCapacity(allocator, @intCast(rows * cols));
+    var drawBuffer = try std.ArrayList(Element).initCapacity(allocator, @intCast(rows * cols));
     for (0..@intCast(rows * cols)) |_| {
         try drawBuffer.append(allocator, .{});
     }
@@ -231,11 +231,14 @@ pub fn main() anyerror!void {
         const mouseVec = rl.getMousePosition();
 
         switch (rl.getKeyPressed()) {
-            .zero => {
+            .one => {
                 selectedType = .sand;
             },
-            .one => {
+            .two => {
                 selectedType = .smoke;
+            },
+            .three => {
+                selectedType = .water;
             },
             else => {},
         }
@@ -262,13 +265,14 @@ pub fn main() anyerror!void {
                 }
 
                 const ind = getInd(row, col);
-                const color: rl.Color = drawBuffer.items[ind].attributes.color;
+                const color: rl.Color = drawBuffer.items[ind].color;
                 rl.drawRectangleRec(rect, color);
-                // rl.drawCircleV(.{ .y = @floatFromInt(row * gridWidth), .x = @floatFromInt(col * gridHeight) }, @floatFromInt(@divTrunc(gridWidth, 2)), color);
             }
         }
 
-        timeAccumulator += rl.getFrameTime();
+        const t = rl.getFrameTime();
+        timeAccumulator += t;
+        std.debug.print("{}\n", .{t});
 
         if (timeAccumulator > updateRate) {
             @memcpy(shadowBuffer.items, drawBuffer.items);
@@ -288,7 +292,6 @@ pub fn main() anyerror!void {
             }
             timeAccumulator -= updateRate;
             @memcpy(drawBuffer.items, shadowBuffer.items);
-            @memcpy(shadowBuffer.items, drawBuffer.items);
         }
     }
 }
