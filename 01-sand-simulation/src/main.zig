@@ -16,8 +16,9 @@ var cellStepY: i32 = undefined;
 var rows: isize = undefined;
 var cols: isize = undefined;
 const SEED = 1234;
+const simulationSteps = 8;
 
-fn resizeBuffer(allocator: std.mem.Allocator) !void {
+fn resetBuffer(allocator: std.mem.Allocator) !void {
     std.debug.print("Resizing buffer from {} to {}\n", .{ drawBuffer.items.len, rows * cols });
     drawBuffer.clearRetainingCapacity();
     try drawBuffer.resize(allocator, @intCast(rows * cols));
@@ -28,6 +29,26 @@ fn resizeBuffer(allocator: std.mem.Allocator) !void {
     @memset(shadowBuffer.items, .empty);
 
     std.debug.print("Buffer resized {}\n", .{drawBuffer.items.len});
+    var row: isize = 0;
+    while (row < rows) : (row += 1) {
+        var col: isize = 0;
+        while (col < cols) : (col += 1) {
+            if (row == 0 or row == rows - 1 or col == 0 or col == cols - 1) {
+                drawBuffer.items[getInd(row, col)] = .stone;
+            }
+            const rect = rl.Rectangle{
+                .x = @as(f32, @floatFromInt(col * cellStepX)),
+                .y = @as(f32, @floatFromInt(row * cellStepY)),
+                .width = @floatFromInt(gridWidth),
+                .height = @floatFromInt(gridHeight),
+            };
+
+            const ind = getInd(row, col);
+            const color: rl.Color = PropertyMap.get(drawBuffer.items[ind]).color;
+
+            rl.drawRectangleRec(rect, color);
+        }
+    }
 }
 
 var GlobalForce = Vec2.init(0, 0);
@@ -39,7 +60,18 @@ pub fn interactBetween(f: Vec2, s: Vec2) bool {
     const fp = PropertyMap.get(first.*);
     const sp = PropertyMap.get(second.*);
 
-    if (fp.density > sp.density and !fp.isStatic) {
+    // try corrosion
+    if (fp.isCorrosive and first != second and second.* != .empty and !sp.resistsCorrosion) {
+        var k = ElementType.empty;
+        if (rand.float(f32) <= 0.25) {
+            k = .smoke;
+            setAtV(&shadowBuffer, s, .empty);
+        }
+        setAtV(&shadowBuffer, f, k);
+        return true;
+    }
+
+    if (fp.density > sp.density) {
         if (fp.isCorrosive and second.* != .empty) {
             var k = ElementType.empty;
             if (rand.float(f32) <= 0.25) {
@@ -52,20 +84,12 @@ pub fn interactBetween(f: Vec2, s: Vec2) bool {
 
         swap(&shadowBuffer, f, s);
         return true;
-    } else if (fp.isCorrosive) {
-        var k = ElementType.empty;
-        if (rand.float(f32) <= 0.25) {
-            k = .smoke;
-            setAtV(&shadowBuffer, s, .empty);
-        }
-        setAtV(&shadowBuffer, f, k);
-        return true;
     }
     return false;
 }
 
 inline fn moveCell(row: isize, col: isize) void {
-    const cur = Vec2{ .x = @floatFromInt(row), .y = @floatFromInt(col) };
+    const cur = Vec2{ .x = @floatFromInt(col), .y = @floatFromInt(row) };
 
     const element = getAtV(&drawBuffer, cur);
     const prop = PropertyMap.get(element.*);
@@ -84,26 +108,26 @@ inline fn moveCell(row: isize, col: isize) void {
     const side2: f32 = if (goRight) -1.0 else 1.0;
 
     nextCoor = cur.add(verticalDir);
-    nextCoor.y += side1;
+    nextCoor.x += side1;
     if (isValidV(nextCoor)) {
         if (interactBetween(cur, nextCoor)) return;
     }
 
     nextCoor = cur.add(verticalDir);
-    nextCoor.y += side2;
+    nextCoor.x += side2;
     if (isValidV(nextCoor)) {
         if (interactBetween(cur, nextCoor)) return;
     }
 
     if (prop.isFluid) {
         nextCoor = cur;
-        nextCoor.y += side1;
+        nextCoor.x += side1;
         if (isValidV(nextCoor)) {
             if (interactBetween(cur, nextCoor)) return;
         }
 
         nextCoor = cur;
-        nextCoor.y += side2;
+        nextCoor.x += side2;
         if (isValidV(nextCoor)) {
             if (interactBetween(cur, nextCoor)) return;
         }
@@ -117,6 +141,7 @@ const ElementType = enum(u8) {
     smoke,
     water,
     acid,
+    stone,
     // lava,
     // fire,
 
@@ -134,6 +159,7 @@ const ElementProperties = struct {
     isFluid: bool = false,
     isCorrosive: bool = false,
     isStatic: bool = false,
+    resistsCorrosion: bool = false,
     gravityScale: f32 = 1.0,
 };
 
@@ -143,11 +169,12 @@ const PropertyMap = blk: {
         const elem: ElementType = @field(ElementType, field.name);
         const prop: ElementProperties = switch (elem) {
             ElementType.empty => ElementProperties{ .density = 0.0, .gravityScale = 0.0 },
-            ElementType.wall => ElementProperties{ .color = .black, .density = 100.0, .isStatic = true },
+            ElementType.wall => ElementProperties{ .color = .dark_brown, .density = 40.0, .isStatic = true },
             ElementType.sand => ElementProperties{ .color = .gold, .density = 10.0 },
             ElementType.smoke => ElementProperties{ .color = .light_gray, .density = 0.5, .isFluid = true, .gravityScale = -1.0 },
             ElementType.water => ElementProperties{ .color = .sky_blue, .density = 5.0, .isFluid = true },
-            ElementType.acid => ElementProperties{ .color = .green, .density = 4.0, .isFluid = true, .isCorrosive = true },
+            ElementType.acid => ElementProperties{ .color = .green, .density = 4.0, .isFluid = true, .isCorrosive = true, .resistsCorrosion = true },
+            ElementType.stone => ElementProperties{ .color = .black, .density = 120.0, .resistsCorrosion = true, .isStatic = true },
         };
         p.set(elem, prop);
     }
@@ -188,42 +215,21 @@ pub fn main() anyerror!void {
     defer drawBuffer.deinit(allocator);
     defer shadowBuffer.deinit(allocator);
 
-    try resizeBuffer(allocator);
+    try resetBuffer(allocator);
 
     var timeAccumulator: f32 = 0.0;
     const updateRate: f32 = 1.0 / @as(f32, @floatFromInt(TargetFrameRate));
 
     var selectedType: ElementType = .sand;
 
-    // FIXME: Gravity in x axis needs to be fixed
     // INFO: Directions of the plane are positive in downward direction
-    // const gravity = 9.8;
-    // const gravity = Vec2{ .x = 9.8, .y = 0 };
+    // const gravity = Vec2{ .x = 0, .y = 9.8 };
     // FIXME: Gravity 1 for sim
-    const gravity = Vec2{ .x = 1, .y = 0 };
+    const gravity = Vec2{ .x = 0, .y = 1 };
     // TODO: Move this to particle level for accuracy
     GlobalForce = GlobalForce.add(gravity);
 
     var row: isize = 0;
-    while (row < rows) : (row += 1) {
-        var col: isize = 0;
-        while (col < cols) : (col += 1) {
-            if (row == 0 or row == rows - 1 or col == 0 or col == cols - 1) {
-                drawBuffer.items[getInd(row, col)] = .wall;
-            }
-            const rect = rl.Rectangle{
-                .x = @as(f32, @floatFromInt(col * cellStepX)),
-                .y = @as(f32, @floatFromInt(row * cellStepY)),
-                .width = @floatFromInt(gridWidth),
-                .height = @floatFromInt(gridHeight),
-            };
-
-            const ind = getInd(row, col);
-            const color: rl.Color = PropertyMap.get(drawBuffer.items[ind]).color;
-
-            rl.drawRectangleRec(rect, color);
-        }
-    }
     while (!rl.windowShouldClose()) {
         rl.beginDrawing();
         defer rl.endDrawing();
@@ -235,7 +241,7 @@ pub fn main() anyerror!void {
             rows = @divTrunc(screenHeight, cellStepY);
             cols = @divTrunc(screenWidth, cellStepX);
 
-            try resizeBuffer(allocator);
+            try resetBuffer(allocator);
         }
 
         const mouseVec = rl.getMousePosition();
@@ -256,6 +262,9 @@ pub fn main() anyerror!void {
             .five => {
                 selectedType = .acid;
             },
+            .r => {
+                try resetBuffer(allocator);
+            },
             else => {},
         }
 
@@ -271,10 +280,14 @@ pub fn main() anyerror!void {
                 };
 
                 if (rl.isMouseButtonDown(.left) and rl.checkCollisionPointRec(mouseVec, rect)) {
-                    drawBuffer.items[getInd(row, col)] = selectedType;
+                    if (drawBuffer.items[getInd(row, col)] == .empty) {
+                        drawBuffer.items[getInd(row, col)] = selectedType;
+                    }
                 }
                 if (rl.isMouseButtonPressed(.right) and rl.checkCollisionPointRec(mouseVec, rect)) {
-                    drawBuffer.items[getInd(row, col)] = .empty;
+                    if (drawBuffer.items[getInd(row, col)] != .empty) {
+                        drawBuffer.items[getInd(row, col)] = .empty;
+                    }
                 }
 
                 const ind = getInd(row, col);
@@ -291,12 +304,13 @@ pub fn main() anyerror!void {
         if (timeAccumulator > updateRate) {
             @memcpy(shadowBuffer.items, drawBuffer.items);
 
-            row = rows - 1;
-            while (row >= 0) : (row -= 1) {
-
-                var col: isize = 0;
-                while (col < cols) : (col += 1) {
-                    moveCell(row, col);
+            for (0..simulationSteps) |_| {
+                row = rows - 1;
+                while (row >= 0) : (row -= 1) {
+                    var col: isize = 0;
+                    while (col < cols) : (col += 1) {
+                        moveCell(row, col);
+                    }
                 }
             }
 
@@ -312,11 +326,11 @@ inline fn getInd(row: isize, col: isize) usize {
 }
 
 inline fn getIndV(coor: Vec2) usize {
-    return @intFromFloat(coor.x * @as(f32, @floatFromInt(cols)) + coor.y);
+    return @intFromFloat(coor.y * @as(f32, @floatFromInt(cols)) + coor.x);
 }
 
 inline fn isValidV(coor: Vec2) bool {
-    return coor.x >= 0 and coor.y >= 0 and getIndV(coor) < shadowBuffer.items.len;
+    return coor.x >= 0 and coor.x < @as(f32, @floatFromInt(cols)) and coor.y >= 0 and coor.y < @as(f32, @floatFromInt(rows));
 }
 
 pub fn getAtV(self: *const std.ArrayList(ElementType), coor: Vec2) *ElementType {
