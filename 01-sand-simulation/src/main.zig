@@ -6,8 +6,8 @@ const Vec3 = rl.Vector3;
 
 var screenWidth: i32 = 1511;
 var screenHeight: i32 = 1283;
-var gridWidth: i32 = 5;
-var gridHeight: i32 = 5;
+var gridWidth: i32 = 10;
+var gridHeight: i32 = 10;
 var gridSpacingX: i32 = 0;
 var gridSpacingY: i32 = 0;
 var cellStepX: i32 = undefined;
@@ -17,253 +17,152 @@ var rows: isize = undefined;
 var cols: isize = undefined;
 const SEED = 1234;
 
-fn resizeBuffer(drawBuffer: *std.ArrayList(Element), shadowBuffer: *std.ArrayList(Element), allocator: std.mem.Allocator) !void {
+fn resizeBuffer(allocator: std.mem.Allocator) !void {
     std.debug.print("Resizing buffer from {} to {}\n", .{ drawBuffer.items.len, rows * cols });
     drawBuffer.clearRetainingCapacity();
     try drawBuffer.resize(allocator, @intCast(rows * cols));
-    @memset(drawBuffer.items, .{});
+    @memset(drawBuffer.items, .empty);
 
     shadowBuffer.clearRetainingCapacity();
     try shadowBuffer.resize(allocator, @intCast(rows * cols));
-    @memset(shadowBuffer.items, .{});
+    @memset(shadowBuffer.items, .empty);
 
     std.debug.print("Buffer resized {}\n", .{drawBuffer.items.len});
 }
 
-const Element = struct {
-    type: CellType = .empty,
-    allowedDir: u8 = 0,
-    color: rl.Color = .white,
+var GlobalForce = Vec2.init(0, 0);
 
-    const Self = @This();
+pub fn interactBetween(f: Vec2, s: Vec2) bool {
+    const first = getAtV(&shadowBuffer, f);
+    const second = getAtV(&shadowBuffer, s);
 
-    pub fn updateAttrib(self: *Self, cellType: CellType) void {
-        self.* = switch (cellType) {
-            .empty => .{},
-            .sand => .{
-                .allowedDir = @intFromEnum(Direction.bottom) | @intFromEnum(Direction.bottom_left) | @intFromEnum(Direction.bottom_right),
-                .color = rl.Color.brown,
-            },
-            .smoke => .{
-                .allowedDir = @intFromEnum(Direction.top) | @intFromEnum(Direction.top_left) | @intFromEnum(Direction.top_right) | @intFromEnum(Direction.left) | @intFromEnum(Direction.right),
-                .color = rl.Color.dark_gray,
-            },
-            .wall => .{
-                .color = rl.Color.black,
-            },
-            .water => .{
-                .allowedDir = @intFromEnum(Direction.bottom) | @intFromEnum(Direction.bottom_left) | @intFromEnum(Direction.bottom_right) | @intFromEnum(Direction.left) | @intFromEnum(Direction.right),
-                .color = rl.Color.blue,
-            },
-            .acid => .{
-                .allowedDir = @intFromEnum(Direction.bottom) | @intFromEnum(Direction.bottom_left) | @intFromEnum(Direction.bottom_right) | @intFromEnum(Direction.left) | @intFromEnum(Direction.right),
-                .color = rl.Color.green,
-            },
-        };
-        self.type = cellType;
-    }
+    const fp = PropertyMap.get(first.*);
+    const sp = PropertyMap.get(second.*);
 
-    pub fn canInteract(self: *Self, other: *Self) bool {
-        return switch (self.type) {
-            .empty => false,
-            .sand => switch (other.type) {
-                .smoke, .water, .empty => true,
-                else => false,
-            },
-            .smoke => switch (other.type) {
-                .water, .empty => true,
-                else => false,
-            },
-            .wall => false,
-            .water => switch (other.type) {
-                .empty, .acid => true,
-                else => false,
-            },
-            .acid => switch (other.type) {
-                .acid => false,
-                .sand, .smoke, .water, .empty, .wall => true,
-            },
-        };
-    }
-
-    pub fn isInteractive(self: *Self) bool {
-        return switch (self.type) {
-            .water, .sand, .smoke, .acid => true,
-            .empty, .wall => false,
-        };
-    }
-};
-
-const Direction = enum(u8) {
-    top = 0b00000001,
-    top_left = 0b00000010,
-    top_right = 0b10000000,
-    bottom = 0b00010000,
-    bottom_left = 0b00001000,
-    bottom_right = 0b00100000,
-    left = 0b00000100,
-    right = 0b01000000,
-
-    pub fn nextV(self: @This(), vec: Vec2) Vec2 {
-        return switch (self) {
-            .top => vec.add(.{ .x = -1, .y = 0 }),
-            .top_left => vec.add(.{ .x = -1, .y = -1 }),
-            .top_right => vec.add(.{ .x = -1, .y = 1 }),
-            .bottom_left => vec.add(.{ .x = 1, .y = -1 }),
-            .bottom => vec.add(.{ .x = 1, .y = 0 }),
-            .bottom_right => vec.add(.{ .x = 1, .y = 1 }),
-            .right => vec.add(.{ .x = 0, .y = 1 }),
-            .left => vec.add(.{ .x = 0, .y = -1 }),
-        };
-    }
-};
-
-var DirList = [_]Direction{
-    .top,
-    .top_left,
-    .top_right,
-    .bottom,
-    .bottom_left,
-    .bottom_right,
-    .left,
-    .right,
-};
-
-inline fn getInd(row: isize, col: isize) usize {
-    return @intCast(row * cols + col);
-}
-
-inline fn getIndV(coor: Vec2) usize {
-    return @intFromFloat(coor.x * @as(f32, @floatFromInt(cols)) + coor.y);
-}
-
-inline fn isValidV(shadowBuffer: *const std.ArrayList(Element), coor: Vec2) bool {
-    return coor.x >= 0 and coor.y >= 0 and getIndV(coor) < shadowBuffer.items.len and shadowBuffer.items[getIndV(coor)].type != .wall;
-}
-
-pub fn getAtV(self: *const std.ArrayList(Element), coor: Vec2) *Element {
-    return &self.items[getIndV(coor)];
-}
-pub fn setAtV(self: *std.ArrayList(Element), coor: Vec2, attributes: Element) void {
-    self.items[getIndV(coor)] = attributes;
-}
-
-pub fn swap(self: *std.ArrayList(Element), f: Vec2, s: Vec2) void {
-    const temp = getAtV(self, f).*;
-    setAtV(self, f, getAtV(self, s).*);
-    setAtV(self, s, temp);
-}
-
-pub fn interactBetween(shadowBuffer: *std.ArrayList(Element), f: Vec2, s: Vec2, rand: std.Random) void {
-    const first = getAtV(shadowBuffer, f);
-    const second = getAtV(shadowBuffer, s);
-
-    switch (first.type) {
-        .empty, .wall => {},
-        .sand => {
-            switch (second.type) {
-                .wall => {
-                    // if wall on left then bottom left blocked and vice versa
-                },
-                .sand, .acid => {},
-                .empty, .smoke, .water => {
-                    // swap
-                    swap(shadowBuffer, f, s);
-                },
+    if (fp.density > sp.density and !fp.isStatic) {
+        if (fp.isCorrosive and second.* != .empty) {
+            var k = ElementType.empty;
+            if (rand.float(f32) <= 0.25) {
+                k = .smoke;
+                setAtV(&shadowBuffer, s, .empty);
             }
-        },
-        .smoke => {
-            switch (second.type) {
-                .wall => {
-                    // if wall on left then bottom left blocked and vice versa
-                },
-                .sand, .smoke => {
-                    // do nothing
-                },
-                .empty, .water, .acid => {
-                    swap(shadowBuffer, f, s);
-                },
-            }
-        },
-        .water => {
-            switch (second.type) {
-                .wall => {
-                    // if wall on left then bottom left blocked and vice versa
-                },
-                .sand, .smoke, .water, .acid => {
-                    // do nothing
-                },
-                .empty => {
-                    swap(shadowBuffer, f, s);
-                    //swap
-                },
-            }
-        },
-        .acid => {
-            switch (second.type) {
-                .acid => {
-                    // if wall on left then bottom left blocked and vice versa
-                },
-                .empty, .smoke => {
-                    swap(shadowBuffer, f, s);
-                },
-                .sand, .water, .wall => {
-                    var k = Element{};
-                    k.updateAttrib(.smoke);
-                    if (rand.float(f32) <= 0.25) {
-                        setAtV(shadowBuffer, s, .{});
-                    }
-                    setAtV(shadowBuffer, f, k);
-                },
-            }
-        },
+            setAtV(&shadowBuffer, f, k);
+            return true;
+        }
+
+        swap(&shadowBuffer, f, s);
+        return true;
+    } else if (fp.isCorrosive) {
+        var k = ElementType.empty;
+        if (rand.float(f32) <= 0.25) {
+            k = .smoke;
+            setAtV(&shadowBuffer, s, .empty);
+        }
+        setAtV(&shadowBuffer, f, k);
+        return true;
     }
+    return false;
 }
 
-inline fn moveCell(drawBuffer: *const std.ArrayList(Element), shadowBuffer: *std.ArrayList(Element), rand: std.Random, row: isize, col: isize) void {
+inline fn moveCell(row: isize, col: isize) void {
     const cur = Vec2{ .x = @floatFromInt(row), .y = @floatFromInt(col) };
-    var nextCoor: Vec2 = undefined;
-    const element = getAtV(drawBuffer, cur);
 
-    if (!element.isInteractive()) return;
+    const element = getAtV(&drawBuffer, cur);
+    const prop = PropertyMap.get(element.*);
 
-    rand.shuffle(Direction, &DirList);
-    nextCoor = Direction.bottom.nextV(cur);
-    if (element.allowedDir & @intFromEnum(Direction.bottom) != 0 and isValidV(shadowBuffer, nextCoor) and element.canInteract(getAtV(shadowBuffer, nextCoor))) {
-        interactBetween(shadowBuffer, cur, nextCoor, rand);
-        return;
+    if (prop.isStatic or element.* == .empty) return;
+
+    const verticalDir = GlobalForce.scale(prop.gravityScale);
+
+    var nextCoor = cur.add(verticalDir);
+    if (isValidV(nextCoor)) {
+        if (interactBetween(cur, nextCoor)) return;
     }
 
-    nextCoor = Direction.top.nextV(cur);
-    if (element.allowedDir & @intFromEnum(Direction.top) != 0 and isValidV(shadowBuffer, nextCoor) and element.canInteract(getAtV(shadowBuffer, nextCoor))) {
-        interactBetween(shadowBuffer, cur, nextCoor, rand);
-        return;
+    const goRight = rand.boolean();
+    const side1: f32 = if (goRight) 1.0 else -1.0;
+    const side2: f32 = if (goRight) -1.0 else 1.0;
+
+    nextCoor = cur.add(verticalDir);
+    nextCoor.y += side1;
+    if (isValidV(nextCoor)) {
+        if (interactBetween(cur, nextCoor)) return;
     }
 
-    inline for (DirList) |aim| {
-        nextCoor = aim.nextV(cur);
+    nextCoor = cur.add(verticalDir);
+    nextCoor.y += side2;
+    if (isValidV(nextCoor)) {
+        if (interactBetween(cur, nextCoor)) return;
+    }
 
-        if ((element.allowedDir & @intFromEnum(aim)) != 0 and isValidV(shadowBuffer, nextCoor) and element.canInteract(getAtV(shadowBuffer, nextCoor))) {
-            swap(shadowBuffer, cur, nextCoor);
-            return;
+    if (prop.isFluid) {
+        nextCoor = cur;
+        nextCoor.y += side1;
+        if (isValidV(nextCoor)) {
+            if (interactBetween(cur, nextCoor)) return;
+        }
+
+        nextCoor = cur;
+        nextCoor.y += side2;
+        if (isValidV(nextCoor)) {
+            if (interactBetween(cur, nextCoor)) return;
         }
     }
 }
 
-const CellType = enum(u8) {
+const ElementType = enum(u8) {
     empty,
     wall,
     sand,
     smoke,
     water,
-    // lava,
     acid,
+    // lava,
     // fire,
+
+    const Self = @This();
+    pub fn canInteract(self: Self, other: Self) bool {
+        const p1 = PropertyMap.get(self);
+        const p2 = PropertyMap.get(other);
+        return (p1.density > p2.density);
+    }
 };
+
+const ElementProperties = struct {
+    color: rl.Color = .blank,
+    density: f32 = 1.0,
+    isFluid: bool = false,
+    isCorrosive: bool = false,
+    isStatic: bool = false,
+    gravityScale: f32 = 1.0,
+};
+
+const PropertyMap = blk: {
+    var p = std.EnumArray(ElementType, ElementProperties).initUndefined();
+    for (std.meta.fields(ElementType)) |field| {
+        const elem: ElementType = @field(ElementType, field.name);
+        const prop: ElementProperties = switch (elem) {
+            ElementType.empty => ElementProperties{ .density = 0.0, .gravityScale = 0.0 },
+            ElementType.wall => ElementProperties{ .color = .black, .density = 100.0, .isStatic = true },
+            ElementType.sand => ElementProperties{ .color = .gold, .density = 10.0 },
+            ElementType.smoke => ElementProperties{ .color = .light_gray, .density = 0.5, .isFluid = true, .gravityScale = -1.0 },
+            ElementType.water => ElementProperties{ .color = .sky_blue, .density = 5.0, .isFluid = true },
+            ElementType.acid => ElementProperties{ .color = .green, .density = 4.0, .isFluid = true, .isCorrosive = true },
+        };
+        p.set(elem, prop);
+    }
+
+    break :blk p;
+};
+
+var drawBuffer: std.ArrayList(ElementType) = undefined;
+var shadowBuffer: std.ArrayList(ElementType) = undefined;
+const TargetFrameRate: i32 = 240;
+var rand: std.Random = undefined;
 
 pub fn main() anyerror!void {
     var prng = std.Random.DefaultPrng.init(SEED);
-    const rand = prng.random();
+    rand = prng.random();
     var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -272,9 +171,7 @@ pub fn main() anyerror!void {
     rl.initWindow(screenWidth, screenHeight, "raylib-zig [core] example - basic window");
     defer rl.closeWindow();
 
-    const frameRate: i32 = 240;
-
-    rl.setTargetFPS(frameRate);
+    rl.setTargetFPS(TargetFrameRate);
     rl.setWindowPosition(-393, -1311);
     rl.setExitKey(.q);
 
@@ -283,25 +180,54 @@ pub fn main() anyerror!void {
 
     rows = @divTrunc(screenHeight, cellStepY);
     cols = @divTrunc(screenWidth, cellStepX);
-    var drawBuffer = try std.ArrayList(Element).initCapacity(allocator, @intCast(rows * cols));
+    drawBuffer = try std.ArrayList(ElementType).initCapacity(allocator, @intCast(rows * cols));
     for (0..@intCast(rows * cols)) |_| {
-        try drawBuffer.append(allocator, .{});
+        try drawBuffer.append(allocator, .empty);
     }
+    shadowBuffer = try drawBuffer.clone(allocator);
     defer drawBuffer.deinit(allocator);
-    var shadowBuffer = try drawBuffer.clone(allocator);
     defer shadowBuffer.deinit(allocator);
 
-    try resizeBuffer(&drawBuffer, &shadowBuffer, allocator);
+    try resizeBuffer(allocator);
 
     var timeAccumulator: f32 = 0.0;
-    const updateRate: f32 = 1.0 / @as(f32, @floatFromInt(frameRate));
+    const updateRate: f32 = 1.0 / @as(f32, @floatFromInt(TargetFrameRate));
 
-    var selectedType: CellType = .sand;
+    var selectedType: ElementType = .sand;
 
+    // FIXME: Gravity in x axis needs to be fixed
+    // INFO: Directions of the plane are positive in downward direction
+    // const gravity = 9.8;
+    // const gravity = Vec2{ .x = 9.8, .y = 0 };
+    // FIXME: Gravity 1 for sim
+    const gravity = Vec2{ .x = 1, .y = 0 };
+    // TODO: Move this to particle level for accuracy
+    GlobalForce = GlobalForce.add(gravity);
+
+    var row: isize = 0;
+    while (row < rows) : (row += 1) {
+        var col: isize = 0;
+        while (col < cols) : (col += 1) {
+            if (row == 0 or row == rows - 1 or col == 0 or col == cols - 1) {
+                drawBuffer.items[getInd(row, col)] = .wall;
+            }
+            const rect = rl.Rectangle{
+                .x = @as(f32, @floatFromInt(col * cellStepX)),
+                .y = @as(f32, @floatFromInt(row * cellStepY)),
+                .width = @floatFromInt(gridWidth),
+                .height = @floatFromInt(gridHeight),
+            };
+
+            const ind = getInd(row, col);
+            const color: rl.Color = PropertyMap.get(drawBuffer.items[ind]).color;
+
+            rl.drawRectangleRec(rect, color);
+        }
+    }
     while (!rl.windowShouldClose()) {
         rl.beginDrawing();
         defer rl.endDrawing();
-        rl.clearBackground(.yellow);
+        rl.clearBackground(.white);
 
         if (rl.isWindowResized()) {
             screenHeight = rl.getScreenHeight();
@@ -309,7 +235,7 @@ pub fn main() anyerror!void {
             rows = @divTrunc(screenHeight, cellStepY);
             cols = @divTrunc(screenWidth, cellStepX);
 
-            try resizeBuffer(&drawBuffer, &shadowBuffer, allocator);
+            try resizeBuffer(allocator);
         }
 
         const mouseVec = rl.getMousePosition();
@@ -333,13 +259,10 @@ pub fn main() anyerror!void {
             else => {},
         }
 
-        var row: isize = 0;
+        row = 0;
         while (row < rows) : (row += 1) {
             var col: isize = 0;
             while (col < cols) : (col += 1) {
-                if (row == 0 or row == rows - 1 or col == 0 or col == cols - 1) {
-                    drawBuffer.items[getInd(row, col)].updateAttrib(.wall);
-                }
                 const rect = rl.Rectangle{
                     .x = @as(f32, @floatFromInt(col * cellStepX)),
                     .y = @as(f32, @floatFromInt(row * cellStepY)),
@@ -348,14 +271,15 @@ pub fn main() anyerror!void {
                 };
 
                 if (rl.isMouseButtonDown(.left) and rl.checkCollisionPointRec(mouseVec, rect)) {
-                    drawBuffer.items[getInd(row, col)].updateAttrib(selectedType);
+                    drawBuffer.items[getInd(row, col)] = selectedType;
                 }
                 if (rl.isMouseButtonPressed(.right) and rl.checkCollisionPointRec(mouseVec, rect)) {
-                    drawBuffer.items[getInd(row, col)].updateAttrib(.empty);
+                    drawBuffer.items[getInd(row, col)] = .empty;
                 }
 
                 const ind = getInd(row, col);
-                const color: rl.Color = drawBuffer.items[ind].color;
+                const color: rl.Color = PropertyMap.get(drawBuffer.items[ind]).color;
+
                 rl.drawRectangleRec(rect, color);
             }
         }
@@ -366,23 +290,44 @@ pub fn main() anyerror!void {
 
         if (timeAccumulator > updateRate) {
             @memcpy(shadowBuffer.items, drawBuffer.items);
-            row = 0;
-            while (row < rows) : (row += 1) {
-                if (@mod(row, 2) == 0) {
-                    var col: isize = 0;
-                    while (col < cols) : (col += 1) {
-                        moveCell(&drawBuffer, &shadowBuffer, rand, row, col);
-                    }
-                } else {
-                    var col: isize = cols - 1;
-                    while (col >= 0) : (col -= 1) {
-                        moveCell(&drawBuffer, &shadowBuffer, rand, row, col);
-                    }
+
+            row = rows - 1;
+            while (row >= 0) : (row -= 1) {
+
+                var col: isize = 0;
+                while (col < cols) : (col += 1) {
+                    moveCell(row, col);
                 }
             }
+
             timeAccumulator -= updateRate;
             @memcpy(drawBuffer.items, shadowBuffer.items);
         }
         rl.drawFPS(10, 10);
     }
+}
+
+inline fn getInd(row: isize, col: isize) usize {
+    return @intCast(row * cols + col);
+}
+
+inline fn getIndV(coor: Vec2) usize {
+    return @intFromFloat(coor.x * @as(f32, @floatFromInt(cols)) + coor.y);
+}
+
+inline fn isValidV(coor: Vec2) bool {
+    return coor.x >= 0 and coor.y >= 0 and getIndV(coor) < shadowBuffer.items.len;
+}
+
+pub fn getAtV(self: *const std.ArrayList(ElementType), coor: Vec2) *ElementType {
+    return &self.items[getIndV(coor)];
+}
+pub fn setAtV(self: *std.ArrayList(ElementType), coor: Vec2, attributes: ElementType) void {
+    self.items[getIndV(coor)] = attributes;
+}
+
+pub fn swap(self: *std.ArrayList(ElementType), f: Vec2, s: Vec2) void {
+    const temp = getAtV(self, f).*;
+    setAtV(self, f, getAtV(self, s).*);
+    setAtV(self, s, temp);
 }
